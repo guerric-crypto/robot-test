@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Test Bench - Tumbller BLE</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #121212; color: #fff;
+      display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+      height: 94vh; margin: 0; padding: 15px; touch-action: none; user-select: none;
+    }
+    .top-bar { width: 100%; max-width: 350px; display: flex; justify-content: space-between; align-items: center; }
+    .btn-ble { background: #00b0ff; color: #000; border: none; padding: 10px 14px; border-radius: 8px; font-weight: bold; }
+    .status { font-size: 0.85rem; color: #ff5252; }
+    svg { width: 100%; max-width: 340px; height: auto; overflow: visible; }
+    .angle-readout { font-size: 2.5rem; font-weight: 800; margin-top: -15px; }
+    .drive-pad { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; width: 100%; max-width: 350px; }
+    .btn-drive { background: #263238; color: #fff; border: 1px solid #37474f; padding: 14px 5px; border-radius: 10px; font-weight: bold; font-size: 0.95rem; }
+    .btn-drive:active { background: #00b0ff; color: #000; }
+    .actions { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 350px; }
+    .btn-trigger { background: #2979ff; color: white; padding: 18px; border: none; border-radius: 12px; font-size: 1.05rem; font-weight: bold; }
+    .btn-stop { background: #d50000; color: white; padding: 14px; border: none; border-radius: 12px; font-size: 1rem; font-weight: bold; }
+  </style>
+</head>
+<body>
+
+  <div class="top-bar">
+    <div id="status" class="status">● Déconnecté</div>
+    <button class="btn-ble" id="btnConnect">Connecter BLE</button>
+  </div>
+
+  <div style="text-align:center; width:100%;">
+    <svg id="arcGauge" viewBox="0 0 300 185">
+      <path d="M 30 150 A 120 120 0 0 1 270 150" fill="none" stroke="#2c2c2c" stroke-width="18" stroke-linecap="round"/>
+      <path d="M 65.1 65.1 A 120 120 0 0 1 234.9 65.1" fill="none" stroke="#1b5e20" stroke-width="18" opacity="0.6"/>
+      <line x1="150" y1="20" x2="150" y2="42" stroke="#00e676" stroke-width="3"/>
+      <text x="150" y="14" fill="#00e676" font-size="12" text-anchor="middle" font-weight="bold">0°</text>
+      <text x="20" y="172" fill="#888" font-size="12" text-anchor="middle">-90°</text>
+      <text x="280" y="172" fill="#888" font-size="12" text-anchor="middle">+90°</text>
+      <line id="realNeedle" x1="150" y1="150" x2="150" y2="45" stroke="#00e676" stroke-width="3" stroke-dasharray="4,4"/>
+      <line id="targetLine" x1="150" y1="150" x2="150" y2="30" stroke="#2979ff" stroke-width="4"/>
+      <circle cx="150" cy="150" r="8" fill="#ffffff"/>
+      <circle id="knob" cx="150" cy="30" r="16" fill="#2979ff" stroke="#ffffff" stroke-width="3"/>
+    </svg>
+    <div class="angle-readout" id="angleDisplay">0°</div>
+    <div style="color:#aaa; font-size:0.9rem;">Angle réel robot : <span id="realAngleDisplay">0.0</span>°</div>
+  </div>
+
+  <div class="drive-pad">
+    <button class="btn-drive" id="btnBack">▼ RECULER</button>
+    <button class="btn-drive" id="btnStab" style="border-color:#00e676; color:#00e676;">● STABILISER</button>
+    <button class="btn-drive" id="btnFwd">▲ AVANCER</button>
+  </div>
+
+  <div class="actions">
+    <button class="btn-trigger" id="btnPulse">LANCER L'IMPULSION (0°)</button>
+    <button class="btn-stop" id="btnStop">ARRÊT D'URGENCE</button>
+  </div>
+
+  <script>
+    const SERVICE_UUID = 0xFFE0;
+    const CHAR_UUID = 0xFFE1;
+
+    let bleCharacteristic = null;
+    let currentTargetAngle = 0;
+    let isDragging = false;
+    let rxBuffer = "";
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    document.getElementById('btnConnect').addEventListener('click', async () => {
+      try {
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ services: [SERVICE_UUID] }],
+          optionalServices: [SERVICE_UUID]
+        });
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        bleCharacteristic = await service.getCharacteristic(CHAR_UUID);
+
+        await bleCharacteristic.startNotifications();
+        bleCharacteristic.addEventListener('characteristicvaluechanged', (e) => {
+          rxBuffer += decoder.decode(e.target.value);
+          const lines = rxBuffer.split('\n');
+          rxBuffer = lines.pop();
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (trimmed.startsWith('T:')) {
+              const val = parseFloat(trimmed.split(':')[1]);
+              if (!isNaN(val)) updateRealNeedle(val);
+            }
+          }
+        });
+
+        document.getElementById('status').innerText = `● ${device.name}`;
+        document.getElementById('status').style.color = '#00e676';
+      } catch (err) {
+        alert("Erreur Bluetooth : " + err.message);
+      }
+    });
+
+    async function sendCmd(cmd) {
+      if (!bleCharacteristic) return;
+      try {
+        await bleCharacteristic.writeValue(encoder.encode(cmd + "\n"));
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    const svg = document.getElementById('arcGauge');
+    const knob = document.getElementById('knob');
+    const targetLine = document.getElementById('targetLine');
+    const realNeedle = document.getElementById('realNeedle');
+    const cx = 150, cy = 150, r = 120;
+
+    function angleToCoords(deg, radius) {
+      const rad = (deg - 90) * (Math.PI / 180);
+      return { x: cx + radius * Math.cos(rad), y: cy + radius * Math.sin(rad) };
+    }
+
+    function setAngle(deg) {
+      if (Math.abs(deg) <= 2) deg = 0;
+      deg = Math.max(-90, Math.min(90, Math.round(deg)));
+      currentTargetAngle = deg;
+      const pos = angleToCoords(deg, r);
+      knob.setAttribute('cx', pos.x); knob.setAttribute('cy', pos.y);
+      targetLine.setAttribute('x2', pos.x); targetLine.setAttribute('y2', pos.y);
+      const sign = deg > 0 ? '+' : '';
+      document.getElementById('angleDisplay').innerText = `${sign}${deg}°`;
+      document.getElementById('btnPulse').innerText = `LANCER L'IMPULSION (${sign}${deg}°)`;
+    }
+
+    function updateRealNeedle(deg) {
+      const pos = angleToCoords(Math.max(-90, Math.min(90, deg)), r - 15);
+      realNeedle.setAttribute('x2', pos.x); realNeedle.setAttribute('y2', pos.y);
+      document.getElementById('realAngleDisplay').innerText = deg.toFixed(1);
+    }
+
+    function handlePointer(clientX, clientY) {
+      const rect = svg.getBoundingClientRect();
+      const x = (clientX - rect.left) * (300 / rect.width) - cx;
+      const y = (clientY - rect.top) * (185 / rect.height) - cy;
+      let deg = Math.atan2(y, x) * (180 / Math.PI) + 90;
+      if (deg > 180) deg -= 360;
+      setAngle(deg);
+    }
+
+    svg.addEventListener('pointerdown', (e) => { isDragging = true; svg.setPointerCapture(e.pointerId); handlePointer(e.clientX, e.clientY); });
+    svg.addEventListener('pointermove', (e) => { if (isDragging) handlePointer(e.clientX, e.clientY); });
+    svg.addEventListener('pointerup', () => { isDragging = false; });
+
+    // Boutons de déplacement continu (maintenir pour bouger, relâcher pour stabiliser)
+    const bindHold = (id, cmd) => {
+      const el = document.getElementById(id);
+      el.addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd(cmd); });
+      el.addEventListener('pointerup', (e) => { e.preventDefault(); sendCmd('s'); });
+    };
+    bindHold('btnFwd', 'f');
+    bindHold('btnBack', 'b');
+    document.getElementById('btnStab').addEventListener('click', () => sendCmd('s'));
+
+    document.getElementById('btnPulse').addEventListener('click', () => {
+      sendCmd(`P:${currentTargetAngle}`);
+      setTimeout(() => setAngle(0), 350);
+    });
+    document.getElementById('btnStop').addEventListener('click', () => sendCmd('E'));
+  </script>
+</body>
+</html>
